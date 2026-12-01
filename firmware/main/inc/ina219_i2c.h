@@ -17,10 +17,6 @@
 #define INA_219_I2C_ADDRESS 0x40
 
 
-/* Variables used in initializing master bus and INA219 as an I2C device */
-static const char *TAG = "INA219";
-static i2c_master_bus_handle_t bus_handle;
-static i2c_master_dev_handle_t ina219_handle;
 
 /* REGISTERS AND CONSTANTS FOR USING INA219 */
 #define CONFIGURATION_REG 0x00
@@ -29,7 +25,16 @@ static i2c_master_dev_handle_t ina219_handle;
 #define POWER_REG 0x03
 #define CURRENT_REG 0x04
 #define CALIBRATION_REG 0x05
-#define CALIBRATION_VAL 19 // TODO: calibrate this for our device (should be 19.174)
+/* CALIBRATION (datasheet section 8.5.1)
+   Current_LSB = Imax / 32768          -> 3.2 A / 32768 ≈ 0.1 mA per bit
+   CAL         = 0.04096 / (Current_LSB[A] * R_shunt[ohm])
+               = 0.04096 / (0.0001 * 0.1) = 4096
+   Power_LSB   = 20 * Current_LSB      -> 2 mW per bit
+   TODO: check the shunt resistor on your board (marked "R100" = 0.1 ohm) and recompute if different */
+#define INA_219_SHUNT_MOHM      100    // shunt resistor, milliohms
+#define INA_219_CURRENT_LSB_uA  100    // 0.1 mA per bit
+#define INA_219_POWER_LSB_uW    (20 * INA_219_CURRENT_LSB_uA)   // 2 mW per bit
+#define CALIBRATION_VAL         4096
 // NOTE: all of the above registers are 16 bit
 // NOTE: for bus voltage, only the upper 13 bits have information so we have to shift right 3
 
@@ -49,7 +54,6 @@ esp_err_t ina219_write_reg(uint8_t reg, uint16_t data);
 esp_err_t ina219_read_reg(uint8_t reg, uint16_t *data);
 
 
-// TODO: need to change to cast raw data to signed to account for negative current/voltage
 
 
 #endif

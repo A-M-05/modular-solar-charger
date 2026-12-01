@@ -1,6 +1,7 @@
 #ifndef _MPPT_H_
 #define _MPPT_H_
 
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 #include "driver/gpio.h"
@@ -19,8 +20,9 @@ return the error instead of calling ESP_ERROR_CHECK(); */
 /* 10 Bit (0-1023) Resolution for Duty Cycle -- 5% min, 90% max */
 #define DUTY_CYCLE_MAX 921 // or 920 for round down
 #define DUTY_CYCLE_MIN 51 // or 50 for round down
-/* Battery Voltage Rounded */
-#define BATTERY_VOLTAGE 14 // 14 is 14.4-14.6 V for charging rounded down (under voltage is ok)
+/* Panel must be above this to charge the battery (14.4-14.6 V charging, rounded down).
+   In mV, because read_power_adc() returns mV. */
+#define BATTERY_VOLTAGE_MV 14000
 // TODO: change this constant depending on results of testing solar panel for its output voltages
 
 
@@ -33,7 +35,7 @@ typedef struct {
 
 
 
-/* Reads the ADC for the P=VI of the Panel */
+/* Reads the INA219: voltage in mV, current in mA, power in mW */
 esp_err_t read_power_adc(uint16_t *voltage,
                          uint16_t *current,
                          uint16_t *power);
@@ -65,7 +67,7 @@ esp_err_t mppt_main(uint16_t *duty_cycle,
                     power_t* prev, 
                     power_t* old);
 
-esp_err_t read_and_update_info(power_t* cur, 
+esp_err_t read_and_update_power(power_t* cur, 
                                 power_t* prev, 
                                 power_t* old);
 

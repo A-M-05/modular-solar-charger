@@ -1,9 +1,15 @@
 #include "ina219_i2c.h"
 
+/* Defined here, not in the header: a "static" variable in a header makes a separate
+   copy in every .c file that includes it (and unused copies are build errors in ESP-IDF). */
+static const char *TAG = "INA219";
+static i2c_master_bus_handle_t bus_handle;
+static i2c_master_dev_handle_t ina219_handle;
+
 
 // resources for I2C
 // https://esp32tutorials.com/esp32-i2c-communication-tutorial-esp-idf/
-// I2C pins are 10 (clock) and 11 (data)
+// I2C pins: INA_219_I2C_SDA / INA_219_I2C_SCL in ina219_i2c.h
 esp_err_t initialize_ina_219_i2c() {
     esp_err_t ret;
 
@@ -67,7 +73,7 @@ esp_err_t ina219_write_reg(uint8_t reg, uint16_t data) {
 
     // write_buffer[0] will specify the register we are writing to
     write_buffer[0] = reg;
-    // shift data right by 4 so we store the 4 MSB
+    // INA219 wants the high byte first
     write_buffer[1] = (data >> 8) & 0xFF;
     write_buffer[2] = data & 0xFF;
 
