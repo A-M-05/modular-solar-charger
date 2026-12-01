@@ -1,0 +1,55 @@
+#ifndef _ADC_I2C_
+#define _ADC_I2C_
+
+#include <stdio.h>
+#include <string.h>
+#include "esp_err.h"
+#include "esp_log.h"
+#include "driver/i2c_master.h"
+#include "driver/gpio.h"
+
+/* I2C CONSTANTS FOR INA219 */
+#define INA_219_I2C_SDA 25
+#define INA_219_I2C_SCL 26
+#define INA_219_I2C_FREQ 100000
+#define INA_219_PORT I2C_NUM_0
+#define INA_219_CLK_SRC I2C_CLK_SRC_DEFAULT
+#define INA_219_I2C_ADDRESS 0x40
+
+
+/* Variables used in initializing master bus and INA219 as an I2C device */
+static const char *TAG = "INA219";
+static i2c_master_bus_handle_t bus_handle;
+static i2c_master_dev_handle_t ina219_handle;
+
+/* REGISTERS AND CONSTANTS FOR USING INA219 */
+#define CONFIGURATION_REG 0x00
+#define SHUNT_VOLTAGE_REG 0x01
+#define BUS_VOLTAGE_REG 0x02
+#define POWER_REG 0x03
+#define CURRENT_REG 0x04
+#define CALIBRATION_REG 0x05
+#define CALIBRATION_VAL 19 // TODO: calibrate this for our device (should be 19.174)
+// NOTE: all of the above registers are 16 bit
+// NOTE: for bus voltage, only the upper 13 bits have information so we have to shift right 3
+
+
+
+/* initializes I2C master bus and initialize INA219 as a I2C device */
+esp_err_t initialize_ina_219_i2c();
+/* check connection of INA219 to ESP */
+esp_err_t ina219_check_connection();
+
+//TODO: need a function that calibrates the INA219 to read current and power
+esp_err_t ina219_calibrate();
+
+/* write to a register on the INA219 */
+esp_err_t ina219_write_reg(uint8_t reg, uint16_t data);
+/* read data from the INA219 */
+esp_err_t ina219_read_reg(uint8_t reg, uint16_t *data);
+
+
+// TODO: need to change to cast raw data to signed to account for negative current/voltage
+
+
+#endif
