@@ -1,5 +1,6 @@
 // Bluetooth LE (BLE) server: advertises as "SolarBank", lets one phone connect,
-// and pushes telemetry_t as notifications.
+// and pushes telemetry_t as notifications. The command characteristic is reserved
+// (later: toggle output ports) and currently ignores writes.
 #pragma once
 #include <stdbool.h>
 #include "telemetry.h"

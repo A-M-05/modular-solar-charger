@@ -1,76 +1,78 @@
-// Panel → Battery → Devices, with the swappable panel's rating against the max.
-import { StyleSheet, View } from 'react-native';
+// Panel → Battery → Devices, plus warnings from the bank's flags.
+import { StyleSheet, Text, View } from 'react-native';
 import Svg, { Line, Polyline } from 'react-native-svg';
-import { Stats } from '../protocol/stats';
+import { config } from '../config';
+import { Stats, formatNumber } from '../protocol/stats';
 import { Telemetry } from '../protocol/telemetry';
-import { color, size } from '../theme';
-import { Card, DASH, Label, MINUS, Sub, Value } from './primitives';
+import { color, font, size } from '../theme';
+import { Card, Label, Small, Value } from './ui';
 
-const FLOWING_W = 0.05;
+export default function PowerFlow({ t, s }: { t: Telemetry; s: Stats }) {
+  const sunIn = s.panelW > config.idleW;
+  const out = s.outW > config.idleW;
+  const panelSub = t.charging || sunIn ? `${config.panelRatedW} W panel` : 'No panel';
+  const deviceSub = out ? `${formatNumber(t.deviceV)} V · ${formatNumber(t.deviceA, 2)} A` : 'Nothing plugged in';
+  const batteryWord = s.state === 'balanced' ? 'steady' : s.state;
+  const net = s.state === 'balanced' ? 0 : s.netW;
 
-/** 2 px arrow when power flows on the link, 1 px dashed grey line when it doesn't. */
-function Arrow({ flowing, tint }: { flowing: boolean; tint: string }) {
+  const notices: string[] = [];
+  if (t.pdFailure) notices.push('Fast-charge handshake with your device failed. Try another cable.');
+  if (t.lowBattery) notices.push('Battery low. Put the panel in the sun.');
+
+  const a11y =
+    `Panel ${formatNumber(s.panelW)} watts in, ${panelSub}. ` +
+    `Battery ${s.state} at ${formatNumber(Math.abs(net))} watts. ` +
+    `Devices ${formatNumber(s.outW)} watts, ${deviceSub}. ` +
+    notices.join(' ');
+
   return (
-    <Svg width={36} height={12} style={styles.arrow}>
-      {flowing ? (
-        <>
-          <Line x1={0} y1={6} x2={34} y2={6} stroke={tint} strokeWidth={2} />
-          <Polyline points="28,1 34,6 28,11" fill="none" stroke={tint} strokeWidth={2} />
-        </>
-      ) : (
-        <Line x1={0} y1={6} x2={36} y2={6} stroke={color.idle} strokeWidth={1} strokeDasharray="3 3" />
-      )}
-    </Svg>
-  );
-}
-
-const ports = (mask: number) => {
-  const n = mask.toString(2).replace(/0/g, '').length;
-  return n === 0 ? 'No ports on' : n === 1 ? '1 port on' : `${n} ports on`;
-};
-
-export default function PowerFlow({ t, stats }: { t: Telemetry; stats: Stats }) {
-  const solar = t.panelConnected && stats.pPanel >= FLOWING_W;
-  const rating = t.panelRatingW ? `${t.panelRatingW} W · max ${t.maxRatingW}` : `max ${t.maxRatingW} W`;
-  const net = Math.abs(stats.pNet).toFixed(1);
-  const sign = stats.state === 'charging' ? '+' : stats.state === 'draining' ? MINUS : '';
-  const word = stats.state === 'balanced' ? 'steady' : stats.state;
-  return (
-    <Card
-      style={styles.row}
-      accessible
-      accessibilityLabel={`Panel ${stats.pPanel.toFixed(1)} watts in. Battery ${word} at ${net} watts. `
-        + `Devices using ${stats.pOut.toFixed(1)} watts, ${ports(t.portsOn)}.`}
-    >
-      <View style={[styles.col, styles.panelCol]}>
-        <Label>Panel</Label>
-        <Value
-          value={t.panelConnected ? stats.pPanel.toFixed(1) : DASH}
-          unit="W"
-          fontSize={size.flow}
-          tint={solar ? color.accent : color.muted}
-        />
-        <Sub>{t.panelConnected ? rating : 'No panel'}</Sub>
+    <Card accessible accessibilityLabel={a11y}>
+      <View style={styles.row}>
+        <Column label="Panel" value={formatNumber(s.panelW)} tint={sunIn ? color.accent : color.muted} sub={panelSub} />
+        <Arrow on={sunIn} stroke={color.accent} />
+        <Column label="Battery" value={formatNumber(net, 1, true)} sub={batteryWord} />
+        <Arrow on={out} stroke={color.text} />
+        <Column label="Devices" value={formatNumber(s.outW)} sub={deviceSub} />
       </View>
-      <Arrow flowing={solar} tint={color.accent} />
-      <View style={styles.col}>
-        <Label>Battery</Label>
-        <Value value={`${sign}${net}`} unit="W" fontSize={size.flow} />
-        <Sub>{word}</Sub>
-      </View>
-      <Arrow flowing={stats.pOut >= FLOWING_W} tint={color.text} />
-      <View style={styles.col}>
-        <Label>Devices</Label>
-        <Value value={stats.pOut.toFixed(1)} unit="W" fontSize={size.flow} />
-        <Sub>{ports(t.portsOn)}</Sub>
-      </View>
+      {notices.map((n) => (
+        <Text key={n} style={styles.notice}>{n}</Text>
+      ))}
     </Card>
   );
 }
 
+function Column({ label, value, sub, tint }: { label: string; value: string; sub: string; tint?: string }) {
+  return (
+    <View style={styles.col}>
+      <Label>{label}</Label>
+      <Value value={value} unit="W" fontSize={size.flow} tint={tint} style={styles.value} />
+      <Small>{sub}</Small>
+    </View>
+  );
+}
+
+/** 2 px line with a chevron when power flows; 1 px dashed grey line when it doesn't. */
+function Arrow({ on, stroke }: { on: boolean; stroke: string }) {
+  return (
+    <View style={styles.arrow}>
+      <Svg width={34} height={14}>
+        {on ? (
+          <>
+            <Line x1={1} y1={7} x2={32} y2={7} stroke={stroke} strokeWidth={2} />
+            <Polyline points="26,2 32,7 26,12" fill="none" stroke={stroke} strokeWidth={2} />
+          </>
+        ) : (
+          <Line x1={1} y1={7} x2={33} y2={7} stroke={color.control} strokeWidth={1} strokeDasharray="3 3" />
+        )}
+      </Svg>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
-  row: { flexDirection: 'row', alignItems: 'center' },
-  col: { flex: 1, gap: 2 },
-  panelCol: { flex: 1.3 }, // fits "20 W · max 30" on one line, as in the mockup
-  arrow: { marginHorizontal: 6 },
+  row: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between' },
+  col: { flexShrink: 1, gap: 2 },
+  value: { marginVertical: 2 },
+  arrow: { width: 40, alignItems: 'center', paddingTop: 26 },
+  notice: { marginTop: 12, fontFamily: font.regular, fontSize: size.label, color: color.accent },
 });

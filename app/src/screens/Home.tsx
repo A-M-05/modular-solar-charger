@@ -1,161 +1,224 @@
-// Picks the state (charging / draining / balanced / not connected) and lays out the cards (guide §7).
-import { useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { SCENARIOS } from '../ble/mockConnection';
+// Picks the screen state and lays out the cards. See SOLAR_BANK_APP_GUIDE.md §7.
+import { useEffect, useState } from 'react';
+import { BackHandler, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import BatteryCard from '../components/BatteryCard';
-import Header from '../components/Header';
+import Header, { Liveness } from '../components/Header';
 import Headline from '../components/Headline';
 import PowerFlow from '../components/PowerFlow';
-import RatesGrid, { RatesGridOffline } from '../components/RatesGrid';
+import RatesGrid from '../components/RatesGrid';
 import SuggestionCard from '../components/SuggestionCard';
-import { MOCK_ONLY, useBank } from '../hooks/useBank';
-import { Stats, addHours, computeStats, formatClock, formatDuration, suggestWindow } from '../protocol/stats';
+import { SCENARIOS } from '../ble/mockConnection';
+import { config } from '../config';
+import { Bank, useBank } from '../hooks/useBank';
+import { useForecast } from '../hooks/useForecast';
+import { useReduceMotion } from '../hooks/useReduceMotion';
+import {
+  computeStats,
+  formatClock,
+  headline,
+  startOfDay,
+  suggestFromForecast,
+  suggestWindow,
+} from '../protocol/stats';
 import { color, font, radius, size, space } from '../theme';
 
-const NOT_CONNECTED_HINT = 'Turn the bank on and keep your phone within a few metres of it.';
-
-/** Holds the shown finish time until the estimate moves by 2+ minutes, so noise doesn't make it flicker. */
-function useSteadyTime(target: Date | null, key: string): Date | null {
-  const ref = useRef<{ key: string; at: Date } | null>(null);
-  if (!target) return (ref.current = null);
-  const prev = ref.current;
-  if (!prev || prev.key !== key || Math.abs(prev.at.getTime() - target.getTime()) >= 120_000) {
-    ref.current = { key, at: target };
-  }
-  return ref.current!.at;
-}
-
-function headline(stats: Stats | null, finish: Date | null, now: Date): [string, string] {
-  if (!stats) return ['Connecting…', 'Waiting for the first reading.'];
-  const left = finish ? formatDuration((finish.getTime() - now.getTime()) / 3_600_000) : '';
-  if (stats.state === 'charging' && finish) {
-    return [`Full by ${formatClock(finish)}`, `Charging at ${stats.pNet.toFixed(1)} W, ${left} to go at this rate`];
-  }
-  if (stats.state === 'draining' && finish) {
-    return [`Lasts until ${formatClock(finish)}`, `Draining at ${(-stats.pNet).toFixed(1)} W, ${left} left at this rate`];
-  }
-  return ['Holding steady', `Sun matches the ${stats.pOut.toFixed(1)} W output`];
-}
+const OFFLINE_HINT = 'Turn the bank on and keep your phone within a few metres of it.';
 
 export default function Home() {
   const bank = useBank();
-  const insets = useSafeAreaInsets();
-  const [devOpen, setDevOpen] = useState(false);
-  const { telemetry: t, now, status } = bank;
-  const live = status === 'connected';
-  const busy = status === 'scanning' || status === 'connecting';
-  const stats = t ? computeStats(t, bank.efficiency) : null;
-  const hours = live ? stats?.hoursToFull ?? stats?.hoursLeft ?? null : null;
-  const finish = useSteadyTime(hours === null ? null : addHours(now, hours), stats?.state ?? '');
-  const nowMin = now.getHours() * 60 + now.getMinutes();
+  const reduceMotion = useReduceMotion();
+  const [devMenu, setDevMenu] = useState(false);
+  const forecast = useForecast(bank.mock, startOfDay(bank.now));
 
-  const [title, sub] = live
-    ? headline(stats, finish, now)
-    : ['Not connected', status === 'error' && bank.msg ? bank.msg : NOT_CONNECTED_HINT];
+  const t = bank.telemetry;
+  const now = new Date(bank.now);
+  const s = t ? computeStats(t) : null;
+  const liveness: Liveness = !t ? 'offline' : bank.stale ? 'stale' : 'live';
+  const stampTime = formatClock(liveness === 'stale' && bank.lastPacketAt ? new Date(bank.lastPacketAt) : now);
+  const busy = bank.status === 'scanning' || bank.status === 'connecting' || (bank.status === 'connected' && !t);
+
+  const head = s ? headline(s, now) : { title: 'Not connected', subline: OFFLINE_HINT };
+  const stateKey = s ? s.state : 'offline';
+
+  // Forecast first; the bank's own light history when there's no forecast
+  const fromForecast = forecast.samples ? suggestFromForecast(forecast.samples, now) : null;
+  const suggestion =
+    fromForecast && fromForecast.kind !== 'none' ? fromForecast : suggestWindow(bank.history, now);
 
   return (
-    <View style={[styles.screen, { paddingTop: insets.top }]}>
-      <ScrollView contentContainerStyle={[styles.page, { paddingBottom: insets.bottom + 24 }]}>
-        <View style={styles.top}>
-          <Header live={live} stale={bank.stale} now={now} lastAt={bank.lastAt} onLongPress={() => setDevOpen((o) => !o)} />
-          <Headline title={title} sub={sub} />
-        </View>
+    <SafeAreaView style={styles.safe} edges={['top', 'left', 'right']}>
+      <ScrollView contentContainerStyle={styles.page}>
+        <Header liveness={liveness} time={stampTime} onLongPressTitle={() => setDevMenu(true)} />
 
-        {devOpen && (
-          <View style={styles.dev}>
-            <Text style={styles.devTitle}>Developer</Text>
-            {!MOCK_ONLY && (
-              <View style={styles.devRow}>
-                <Text style={styles.devText}>Mock data</Text>
-                <Switch value={bank.mock.useMock} onValueChange={bank.mock.setUseMock} disabled={live} />
-              </View>
-            )}
-            {bank.mock.useMock && (
-              <View style={[styles.devRow, styles.wrap]}>
-                {SCENARIOS.map((s) => {
-                  const on = bank.mock.scenario === s;
-                  return (
-                    <Pressable key={s} style={[styles.chip, on && styles.chipOn]} onPress={() => bank.mock.setScenario(s)}
-                      accessibilityRole="button" accessibilityState={{ selected: on }}>
-                      <Text style={[styles.devText, on && styles.chipOnText]}>{s}</Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            )}
-            {live && (
-              <Pressable style={styles.chip} onPress={bank.disconnect} accessibilityRole="button">
-                <Text style={styles.devText}>Disconnect</Text>
-              </Pressable>
-            )}
+        {bank.status === 'error' && (
+          <View style={styles.error}>
+            <Text style={styles.errorText}>{bank.message ?? 'Something went wrong with Bluetooth.'}</Text>
+            <Pressable onPress={bank.connect} accessibilityRole="button" hitSlop={8} style={styles.retry}>
+              <Text style={styles.retryText}>Try again</Text>
+            </Pressable>
           </View>
         )}
 
-        {!live && (
-          <Pressable
-            style={[styles.button, busy && styles.buttonBusy]}
-            disabled={busy}
-            onPress={bank.connect}
-            accessibilityRole="button"
-          >
-            <Text style={styles.buttonText}>
-              {busy ? 'Looking for Solar Bank…' : status === 'error' ? 'Try again' : 'Connect to Solar Bank'}
-            </Text>
-          </Pressable>
-        )}
+        <Headline title={head.title} subline={head.subline} stateKey={stateKey} reduceMotion={reduceMotion} />
 
-        {!live && (
+        {t && s ? (
           <>
-            {t && stats && (
-              <BatteryCard soc={stats.soc} eNowWh={stats.eNowWh} batteryV={t.batteryV} lastReadingAt={bank.lastAt} />
-            )}
-            <RatesGridOffline />
-          </>
-        )}
-
-        {live && t && stats && (
-          <>
-            <BatteryCard soc={stats.soc} eNowWh={stats.eNowWh} batteryV={t.batteryV} />
-            <PowerFlow t={t} stats={stats} />
-            {t.overRating && (
-              <Text style={styles.notice}>This panel is above the {t.maxRatingW} W limit</Text>
-            )}
-            <RatesGrid t={t} stats={stats} />
+            <BatteryCard
+              soc={s.soc}
+              energyWh={s.energyWh}
+              capacityWh={s.capacityWh}
+              reduceMotion={reduceMotion}
+            />
+            <PowerFlow t={t} s={s} />
+            <RatesGrid t={t} s={s} />
             <SuggestionCard
-              suggestion={suggestWindow(nowMin, bank.history.today, bank.history.yesterday)}
-              today={[...bank.history.today, { min: nowMin, pct: t.lightPct }]}
-              yesterday={bank.history.yesterday}
-              nowMin={nowMin}
+              suggestion={suggestion}
+              history={bank.history}
+              forecast={forecast.samples}
+              now={bank.now}
+              liveLight={s.lightPct}
+              onUseLocation={forecast.status === 'needsLocation' ? forecast.requestLocation : undefined}
             />
           </>
+        ) : (
+          <>
+            {bank.status !== 'error' && (
+              <Pressable
+                style={[styles.button, busy && styles.buttonBusy]}
+                onPress={bank.connect}
+                disabled={busy}
+                accessibilityRole="button"
+                accessibilityState={{ disabled: busy, busy }}
+              >
+                <Text style={styles.buttonText}>{busy ? 'Looking for Solar Bank…' : 'Connect to Solar Bank'}</Text>
+              </Pressable>
+            )}
+            {bank.lastReading && (
+              <BatteryCard
+                soc={bank.lastReading.soc}
+                energyWh={bank.lastReading.energyWh}
+                capacityWh={config.batteryWh}
+                lastReadingAt={formatClock(new Date(bank.lastReading.t))}
+                reduceMotion={reduceMotion}
+              />
+            )}
+            <RatesGrid />
+          </>
         )}
-
       </ScrollView>
+      <DevMenu bank={bank} visible={devMenu} onClose={() => setDevMenu(false)} />
+    </SafeAreaView>
+  );
+}
+
+/** Long-press "Solar Bank" to open. Lets you design every state without hardware. */
+function DevMenu({ bank, visible, onClose }: { bank: Bank; visible: boolean; onClose: () => void }) {
+  const connected = bank.status === 'connected';
+  useEffect(() => {
+    if (!visible) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => { onClose(); return true; });
+    return () => sub.remove();
+  }, [visible]);
+  if (!visible) return null;
+  // A plain overlay rather than <Modal>, so it stays inside the phone frame in the web preview
+  return (
+    <View style={StyleSheet.absoluteFill}>
+      <Pressable style={styles.scrim} onPress={onClose} accessibilityLabel="Close developer menu">
+        <Pressable style={styles.sheet} onPress={() => {}}>
+          <Text style={styles.sheetTitle}>Developer</Text>
+          <View style={styles.sheetRow}>
+            <Text style={styles.sheetText}>
+              Mock data{bank.mockForced ? ' (no Bluetooth in this build)' : ''}
+            </Text>
+            <Switch value={bank.mock} onValueChange={bank.setMock} disabled={bank.mockForced} />
+          </View>
+          {bank.mock && (
+            <View style={styles.sheetRow}>
+              <Text style={styles.sheetText}>Random noise (±2 %)</Text>
+              <Switch value={bank.noise} onValueChange={bank.setNoise} />
+            </View>
+          )}
+          {bank.mock &&
+            SCENARIOS.map((sc) => (
+              <Pressable
+                key={sc}
+                style={styles.sheetRow}
+                onPress={() => bank.setScenario(sc)}
+                accessibilityRole="button"
+                accessibilityState={{ selected: bank.scenario === sc }}
+              >
+                <Text style={[styles.sheetText, bank.scenario === sc && styles.selected]}>{sc}</Text>
+                {bank.scenario === sc && <Text style={styles.sheetText}>{'✓'}</Text>}
+              </Pressable>
+            ))}
+          {connected && (
+            <View style={styles.sheetRow}>
+              <Text style={styles.sheetText}>Dropped packets</Text>
+              <Text style={styles.sheetText}>{bank.dropped}</Text>
+            </View>
+          )}
+          <Pressable
+            style={styles.sheetRow}
+            onPress={connected ? bank.disconnect : bank.connect}
+            accessibilityRole="button"
+          >
+            <Text style={styles.sheetText}>{connected ? 'Disconnect' : 'Connect'}</Text>
+          </Pressable>
+          <Pressable style={styles.sheetRow} onPress={onClose} accessibilityRole="button">
+            <Text style={[styles.sheetText, styles.selected]}>Done</Text>
+          </Pressable>
+        </Pressable>
+      </Pressable>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: color.ground },
-  page: { paddingHorizontal: space.margin, gap: space.gap, width: '100%', maxWidth: 480, alignSelf: 'center' },
-  top: { gap: 4, marginBottom: 4 },
+  safe: { flex: 1, backgroundColor: color.ground },
+  // maxWidth keeps the phone layout when previewed in a wide browser window
+  page: {
+    paddingHorizontal: space.margin,
+    paddingBottom: 32,
+    gap: space.gap,
+    width: '100%',
+    maxWidth: 480,
+    alignSelf: 'center',
+  },
+  error: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', columnGap: 12 },
+  errorText: { fontFamily: font.regular, fontSize: size.body, color: color.text, flexShrink: 1 },
+  retry: { minHeight: 44, justifyContent: 'center' },
+  retryText: { fontFamily: font.semibold, fontSize: size.body, color: color.text },
   button: {
-    minHeight: 48, borderRadius: radius.control, backgroundColor: color.text,
-    alignItems: 'center', justifyContent: 'center', marginTop: 4, marginBottom: 8,
+    height: 48,
+    borderRadius: radius.control,
+    backgroundColor: color.text,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginVertical: 8,
   },
   buttonBusy: { backgroundColor: color.muted },
-  buttonText: { fontFamily: font.medium, fontSize: size.button, color: color.surface },
-  notice: { fontFamily: font.regular, fontSize: size.label, color: color.accent },
-  dev: { borderWidth: 1, borderColor: color.border, borderRadius: radius.card, padding: space.cardPad, gap: 8 },
-  devTitle: { fontFamily: font.semibold, fontSize: size.label, color: color.muted },
-  devRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  wrap: { flexWrap: 'wrap' },
-  devText: { fontFamily: font.regular, fontSize: size.body, color: color.text },
-  chip: {
-    minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start', paddingHorizontal: 14,
-    borderRadius: radius.control, backgroundColor: color.raised,
+  buttonText: { fontFamily: font.medium, fontSize: 16, color: color.surface },
+  scrim: { flex: 1, backgroundColor: 'rgba(10,10,10,0.3)', justifyContent: 'flex-end' },
+  sheet: {
+    width: '100%',
+    maxWidth: 480,
+    alignSelf: 'center',
+    backgroundColor: color.surface,
+    borderTopLeftRadius: radius.card,
+    borderTopRightRadius: radius.card,
+    padding: space.cardPad,
+    paddingBottom: 32,
   },
-  chipOn: { backgroundColor: color.text },
-  chipOnText: { color: color.surface },
+  sheetTitle: { fontFamily: font.semibold, fontSize: size.appName, color: color.text, marginBottom: 4 },
+  sheetRow: {
+    minHeight: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderBottomWidth: 1,
+    borderBottomColor: color.border,
+  },
+  sheetText: { fontFamily: font.regular, fontSize: size.body, color: color.text },
+  selected: { fontFamily: font.semibold },
 });

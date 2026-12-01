@@ -10,7 +10,8 @@
       "supportsTablet": true,
       "bundleIdentifier": "edu.uci.solarbank",
       "infoPlist": {
-        "NSBluetoothAlwaysUsageDescription": "Connects to your solar power bank to show live battery and solar data."
+        "NSBluetoothAlwaysUsageDescription": "Connects to your Solar Bank to show its battery level and solar charging.",
+        "NSLocationWhenInUseUsageDescription": "Uses your rough location to get the sun forecast for the suggested charge time."
       }
     },
     "android": {
@@ -33,10 +34,17 @@
         {
           "isBackgroundEnabled": false,
           "neverForLocation": true,
-          "bluetoothAlwaysPermission": "Connects to your solar power bank to show live battery and solar data."
+          "bluetoothAlwaysPermission": "Connects to your Solar Bank to show its battery level and solar charging."
         }
       ],
-      "expo-font"
-    ]
+      "expo-font",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Uses your rough location to get the sun forecast for the suggested charge time."
+        }
+      ]
+    ],
+    "backgroundColor": "#f2f4f7"
   }
 }

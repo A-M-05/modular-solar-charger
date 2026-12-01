@@ -1,74 +1,99 @@
-// One card split 2×2 by 1 px dividers: charging rate · depletion rate · light level · fast charging.
-import { ReactNode } from 'react';
+// One card split 2×2 by 1 px dividers: charging rate, depletion rate, light level, fast charging.
 import { StyleSheet, View } from 'react-native';
-import { FAST_CHARGE_W } from '../config';
-import { Stats } from '../protocol/stats';
+import { config } from '../config';
+import { MINUS, Stats, formatNumber } from '../protocol/stats';
 import { Telemetry } from '../protocol/telemetry';
 import { color, size, space } from '../theme';
-import { Card, DASH, Label, MINUS, Sub, Value } from './primitives';
+import { Card, Label, Small, Value } from './ui';
 
-function Cell({ label, value, unit, sub, subTint, right, bottom }: {
-  label: string; value: string; unit?: string; sub?: string; subTint?: string; right?: boolean; bottom?: boolean;
-}) {
-  return (
-    <View
-      style={[styles.cell, right && styles.right, bottom && styles.bottom]}
-      accessible
-      accessibilityLabel={`${label}: ${value === DASH ? 'not available' : `${value} ${unit ?? ''}`}${sub ? `, ${sub}` : ''}`}
-    >
-      <Label>{label}</Label>
-      <Value value={value} unit={unit} fontSize={size.kpi} />
-      {sub && <Sub tint={subTint}>{sub}</Sub>}
-    </View>
-  );
+interface Cell {
+  label: string;
+  value: string | null;   // null → grey em dash
+  unit?: string;
+  sub?: string;
+  subTint?: string;
+  a11y: string;
 }
 
-function Grid({ children, footer }: { children: ReactNode; footer?: string }) {
+function cells(t: Telemetry, s: Stats): Cell[] {
+  const pctH = formatNumber(s.pctPerHour);
+  const charging: Cell =
+    s.state === 'charging'
+      ? {
+          label: 'Charging rate', value: formatNumber(s.netW), unit: 'W', sub: `+${pctH} % per hour`,
+          a11y: `Charging rate ${formatNumber(s.netW)} watts, plus ${pctH} percent per hour`,
+        }
+      : {
+          label: 'Charging rate', value: null,
+          sub: s.state === 'balanced' ? 'Matches the output' : s.panelW > config.idleW ? 'Panel can’t keep up' : 'No light on the panel',
+          a11y: 'Charging rate, none',
+        };
+  const depletion: Cell =
+    s.state === 'draining'
+      ? {
+          label: 'Depletion rate', value: formatNumber(-s.netW), unit: 'W',
+          sub: `${MINUS}${pctH} % per hour`, subTint: color.negative,
+          a11y: `Depletion rate ${formatNumber(-s.netW)} watts, minus ${pctH} percent per hour`,
+        }
+      : {
+          label: 'Depletion rate', value: null,
+          sub: s.outW > config.idleW ? (s.state === 'balanced' ? 'Matches the panel' : 'Sun covers the output') : 'Nothing plugged in',
+          a11y: 'Depletion rate, none',
+        };
+  const light = Math.round(s.lightPct);
+  return [
+    charging,
+    depletion,
+    { label: 'Light level', value: String(light), unit: '%', sub: 'estimated from the panel', a11y: `Light level about ${light} percent, estimated from the panel` },
+    {
+      label: 'Fast charging', value: s.fastCharging ? 'On' : 'Off',
+      sub: s.fastCharging ? 'Reported by the bank' : 'Normal speed',
+      a11y: `Fast charging ${s.fastCharging ? 'on' : 'off'}`,
+    },
+  ];
+}
+
+const EMPTY: Cell[] = ['Charging rate', 'Depletion rate', 'Light level', 'Fast charging'].map(
+  (label) => ({ label, value: null, a11y: `${label}, no reading` }),
+);
+
+/** Pass t/s for live values, or nothing for the all-dashes "Not connected" version. */
+export default function RatesGrid({ t, s }: { t?: Telemetry; s?: Stats }) {
+  const c = t && s ? cells(t, s) : EMPTY;
   return (
     <Card style={styles.card}>
-      <View style={styles.grid}>{children}</View>
-      {footer && <View style={styles.footer}><Label>{footer}</Label></View>}
+      {[0, 2].map((i) => (
+        <View key={i} style={[styles.row, i > 0 && styles.divTop]}>
+          <CellView cell={c[i]} />
+          <CellView cell={c[i + 1]} divider />
+        </View>
+      ))}
+      {!t && (
+        <View style={[styles.footer, styles.divTop]}>
+          <Small style={styles.footerText}>Live values appear once the bank is connected.</Small>
+        </View>
+      )}
     </Card>
   );
 }
 
-/** Offline: every value is a dash, with one line explaining why. */
-export function RatesGridOffline() {
+function CellView({ cell, divider }: { cell: Cell; divider?: boolean }) {
   return (
-    <Grid footer="Live values appear once the bank is connected.">
-      <Cell label="Charging rate" value={DASH} />
-      <Cell label="Depletion rate" value={DASH} right />
-      <Cell label="Light level" value={DASH} bottom />
-      <Cell label="Fast charging" value={DASH} right bottom />
-    </Grid>
-  );
-}
-
-export default function RatesGrid({ t, stats }: { t: Telemetry; stats: Stats }) {
-  const pct = Math.abs(stats.pctPerHour).toFixed(1);
-  const noSun = stats.pPanel < 0.05;
-  return (
-    <Grid>
-      {stats.state === 'charging'
-        ? <Cell label="Charging rate" value={stats.pNet.toFixed(1)} unit="W" sub={`+${pct} % per hour`} />
-        : <Cell label="Charging rate" value={DASH}
-            sub={noSun ? 'No light on the panel' : stats.state === 'balanced' ? 'Sun matches the output' : 'Output is higher than solar'} />}
-      {stats.state === 'draining'
-        ? <Cell label="Depletion rate" value={(-stats.pNet).toFixed(1)} unit="W" sub={`${MINUS}${pct} % per hour`}
-            subTint={color.negative} right />
-        : <Cell label="Depletion rate" value={DASH} sub="Sun covers the output" right />}
-      <Cell label="Light level" value={String(Math.round(t.lightPct))} unit="%" sub="of full sun" bottom />
-      <Cell label="Fast charging" value={stats.fastCharging ? 'On' : 'Off'}
-        sub={stats.fastCharging ? `${FAST_CHARGE_W} W or more in` : `Needs ${FAST_CHARGE_W} W in`} right bottom />
-    </Grid>
+    <View style={[styles.cell, divider && styles.divLeft]} accessible accessibilityLabel={cell.a11y}>
+      <Label>{cell.label}</Label>
+      <Value value={cell.value} unit={cell.unit} fontSize={size.kpi} />
+      {cell.sub ? <Small style={[styles.sub, cell.subTint ? { color: cell.subTint } : null]}>{cell.sub}</Small> : null}
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   card: { padding: 0, overflow: 'hidden' },
-  grid: { flexDirection: 'row', flexWrap: 'wrap' },
-  cell: { width: '50%', padding: space.cardPad, gap: 2 },
-  right: { borderLeftWidth: 1, borderColor: color.border },
-  bottom: { borderTopWidth: 1, borderColor: color.border },
-  footer: { borderTopWidth: 1, borderColor: color.border, padding: space.cardPad },
+  row: { flexDirection: 'row' },
+  cell: { flex: 1, padding: space.cardPad, gap: 4 },
+  sub: { fontSize: size.label },
+  divTop: { borderTopWidth: 1, borderTopColor: color.border },
+  divLeft: { borderLeftWidth: 1, borderLeftColor: color.border },
+  footer: { paddingHorizontal: space.cardPad, paddingVertical: 14 },
+  footerText: { fontSize: size.label },
 });

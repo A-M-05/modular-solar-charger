@@ -1,89 +1,139 @@
 // Fake power bank for building the UI without hardware (works in Expo Go and on a laptop).
-// The charging and draining scenarios reproduce the mockups in docs/ui/ exactly.
+// Each scenario starts its own clock at the time the mockups show, so the screen should
+// read exactly like the design (e.g. charging at 2:14 PM).
 import { BankConnection, Status } from './bankConnection';
-import { Sample } from '../protocol/stats';
+import { LightSample } from '../protocol/stats';
 import { Telemetry } from '../protocol/telemetry';
-import { MAX_PANEL_W } from '../config';
 
-export type Scenario = 'charging' | 'draining' | 'balanced' | 'stale' | 'overRating';
-export const SCENARIOS: Scenario[] = ['charging', 'draining', 'balanced', 'stale', 'overRating'];
+export type Scenario = 'charging' | 'draining' | 'balanced' | 'stale' | 'pdFailure';
+export const SCENARIOS: Scenario[] = ['charging', 'draining', 'balanced', 'stale', 'pdFailure'];
 
-// The mockups assume no charger losses (9.4 W in = 6.3 W to battery + 3.1 W out).
-// ponytail: mock-only η = 1; drop it once the mockups are redrawn with η = 0.9.
-export const MOCK_EFFICIENCY = 1;
-
-const base: Telemetry = {
-  version: 2, panelConnected: true, fastCharging: false, overRating: false,
-  batteryV: 13, panelV: 0, panelA: 0, outA: 0, lightPct: 0,
-  panelRatingW: 20, maxRatingW: MAX_PANEL_W, portsOn: 0, uptimeS: 0,
-};
-
-// Battery voltages are picked so the SoC table gives the mockup's 62 % / 47.6 Wh and 54 % / 41.5 Wh
-// while still displaying as "13.2 V" and "13.1 V".
-const charging: Partial<Telemetry> = {
-  batteryV: 13.1732, panelV: 18.8, panelA: 0.5, outA: 3.1 / 13.1732, lightPct: 71, portsOn: 0b011,
-};
-const values: Record<Scenario, Partial<Telemetry>> = {
-  charging,
-  draining:   { batteryV: 13.147, outA: 7.4 / 13.147, portsOn: 0b111 },
-  balanced:   { batteryV: 13.15, panelV: 18, panelA: 0.2, outA: 3.6 / 13.15, lightPct: 30, portsOn: 0b001 },
-  stale:      charging,
-  overRating: { batteryV: 13.25, panelV: 20, panelA: 1.6, outA: 3.1 / 13.25, lightPct: 90, portsOn: 0b011,
-                panelRatingW: 40, overRating: true, fastCharging: true },
-};
-
-/** Wall-clock time each scenario pretends it is, so the screen matches docs/ui/ (charging 2:14 PM, draining 8:05 PM). */
-export const MOCK_CLOCK: Record<Scenario, [number, number]> = {
-  charging: [14, 14], draining: [20, 5], balanced: [9, 30], stale: [14, 14], overRating: [13, 0],
-};
-
-// Light history every 30 min from 5:30 AM to 8:30 PM, traced from the chart in docs/ui/.
-// Both days cross 50 % at 10:40 AM and 3:40 PM, so the suggested window matches the mockups.
-const halfHours = (pcts: number[]): Sample[] => pcts.map((pct, i) => ({ min: 330 + i * 30, pct }));
-export const MOCK_HISTORY = {
-  yesterday: halfHours([0, 1, 2, 4, 7, 10, 15, 21, 28, 36, 46, 58, 68, 77, 84, 89, 88, 82, 74, 64, 54, 42, 32, 23, 16, 10, 6, 3, 1, 0, 0]),
-  today: halfHours([0, 1, 2, 4, 7, 10, 15, 21, 28, 36, 46, 58, 51, 83, 88, 90, 89, 76, 70, 66, 54, 42, 33, 25, 17, 11, 6, 3, 1, 0, 0]),
-};
-
-export function mockTelemetry(scenario: Scenario): Telemetry {
-  return { ...base, ...values[scenario] };
+interface ScenarioSpec {
+  clock: [number, number];  // hour, minute the mock clock starts at
+  socPct: number;
+  panelV: number;
+  panelW: number;
+  deviceV: number;
+  outW: number;
+  fast?: boolean;
+  pdFailure?: boolean;
+  stopAfterS?: number;      // stop emitting (to test the stale state)
 }
 
-// ±0.5 %: enough to see the smoothing work while the screen still reads the mockup's exact numbers
-// (the guide's ±2 % moves the first decimal and the finish time by a few minutes).
-const noise = (x: number) => x * (1 + (Math.random() - 0.5) * 0.01);
+// Battery % values match the mockups (62 % charging, 54 % draining).
+const SPECS: Record<Scenario, ScenarioSpec> = {
+  charging: { clock: [14, 14], socPct: 62, panelV: 18, panelW: 9.4, deviceV: 5, outW: 3.1 },
+  draining: { clock: [20, 5], socPct: 54, panelV: 0, panelW: 0, deviceV: 5, outW: 7.4 },
+  balanced: { clock: [16, 20], socPct: 70, panelV: 17, panelW: 4.5, deviceV: 5, outW: 4.05 },
+  stale: { clock: [14, 14], socPct: 62, panelV: 18, panelW: 9.4, deviceV: 5, outW: 3.1, stopAfterS: 5 },
+  pdFailure: {
+    clock: [12, 40], socPct: 80, panelV: 18, panelW: 16, deviceV: 5, outW: 2.5, fast: true, pdFailure: true,
+  },
+};
+
+const LOW_BATTERY_PCT = 20;
+const PACKET_INTERVAL_MS = 1000; // the bank sends once per second
+
+/** ±pct random noise, so the smoothing has something to do. */
+const jitter = (x: number, pct = 2) => x * (1 + ((Math.random() * 2 - 1) * pct) / 100);
 
 export function createMockConnection(
+  scenario: Scenario,
+  noise: boolean,
   onTelemetry: (t: Telemetry) => void,
   onStatus: (s: Status, msg?: string) => void,
-  scenario: Scenario,
 ): BankConnection {
   let timer: ReturnType<typeof setInterval> | null = null;
-  let first = true;
-  const start = Date.now();
+  let seq = 0;
+  const spec = SPECS[scenario];
+  const noisy = (x: number) => (noise ? jitter(x) : x);
+  const realStart = Date.now();
+  const clockStart = new Date();
+  clockStart.setHours(spec.clock[0], spec.clock[1], 0, 0);
 
   return {
+    now: () => clockStart.getTime() + (Date.now() - realStart),
     async connect() {
-      onStatus('connected', `Mock: ${scenario}`);
-      timer = setInterval(() => {
-        const sec = (Date.now() - start) / 1000;
-        if (scenario === 'stale' && sec > 5) return; // stays "connected" but goes quiet
-        const t = mockTelemetry(scenario);
-        // First packet is exact: smoothing starts from it, so it sets what the screen settles on.
-        const n = first ? (x: number) => x : noise;
-        first = false;
+      onStatus('scanning');
+      await new Promise((r) => setTimeout(r, 600));
+      onStatus('connected');
+      const connectedAt = Date.now();
+      const emit = () => {
+        const sec = (Date.now() - connectedAt) / 1000;
+        if (spec.stopAfterS && sec > spec.stopAfterS) return;
+        const panelW = noisy(spec.panelW);
+        const outW = noisy(spec.outW);
         onTelemetry({
-          ...t,
-          panelA: n(t.panelA),
-          outA: n(t.outA),
-          lightPct: Math.min(100, n(t.lightPct)),
-          uptimeS: sec,
+          seq: seq++ % 256,
+          panelV: spec.panelV,
+          panelA: spec.panelV > 0 ? panelW / spec.panelV : 0,
+          deviceV: spec.deviceV,
+          deviceA: outW / spec.deviceV,
+          socPct: spec.socPct,
+          fastCharging: !!spec.fast,
+          doneCharging: spec.socPct >= 100,
+          charging: panelW > 0,
+          lowBattery: spec.socPct <= LOW_BATTERY_PCT,
+          pdFailure: !!spec.pdFailure,
         });
-      }, 200);
+      };
+      emit(); // first packet right away instead of after a 1 s wait
+      timer = setInterval(emit, PACKET_INTERVAL_MS);
     },
     async disconnect() {
       if (timer) clearInterval(timer);
+      timer = null;
       onStatus('idle');
     },
   };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Fake light history so the suggestion card has something to show.
+
+// Clear-sky bell curve: peaks at 90 % at 1:10 PM and crosses 50 % at 10:40 AM and 3:40 PM.
+const PEAK = 90;
+const NOON = 13 + 10 / 60;
+const SIGMA2 = (2.5 * 2.5) / (2 * Math.log(PEAK / 50));
+const clearSky = (h: number) => PEAK * Math.exp(-((h - NOON) ** 2) / (2 * SIGMA2));
+
+// Today: a cloud passes from 10:50 to 11:40 and a thin one around 2 PM.
+function cloudyToday(h: number): number {
+  let x = clearSky(h);
+  if (h > 10 + 45 / 60 && h < 11 + 40 / 60) x *= 0.65;
+  if (h > 13.85 && h < 14.6) x *= 0.85;
+  return x;
+}
+
+/** 10-minute samples, 5 AM – 9 PM yesterday and 5 AM – now today. */
+export function mockLightHistory(nowMs: number): LightSample[] {
+  const out: LightSample[] = [];
+  const today = new Date(nowMs);
+  today.setHours(0, 0, 0, 0);
+  const yesterday = new Date(today);
+  yesterday.setDate(yesterday.getDate() - 1);
+  const round = (x: number) => Math.round(x * 10) / 10;
+  for (let m = 5 * 60; m <= 21 * 60; m += 10) {
+    const y = new Date(yesterday);
+    y.setHours(0, m, 0, 0);
+    out.push({ t: y.getTime(), pct: round(clearSky(m / 60)) });
+    const t = new Date(today);
+    t.setHours(0, m, 0, 0);
+    if (t.getTime() <= nowMs) out.push({ t: t.getTime(), pct: round(cloudyToday(m / 60)) });
+  }
+  return out;
+}
+
+/** A clear-sky forecast for the mock: 10-minute samples today and tomorrow, 5 AM – 9 PM. */
+export function mockForecast(dayStart: number): LightSample[] {
+  const out: LightSample[] = [];
+  for (const offset of [0, 1]) {
+    for (let m = 5 * 60; m <= 21 * 60; m += 10) {
+      const d = new Date(dayStart);
+      d.setDate(d.getDate() + offset);
+      d.setHours(0, m, 0, 0);
+      out.push({ t: d.getTime(), pct: Math.round(clearSky(m / 60) * 10) / 10 });
+    }
+  }
+  return out;
 }
